@@ -64,14 +64,21 @@ const state = {
   cells: [],
 };
 
-function cellSize() {
+const layout = { cell: 40, gap: 3, pad: 8, rect: null };
+
+function refreshLayout() {
   const cs = getComputedStyle(document.documentElement);
-  return parseFloat(cs.getPropertyValue("--cell-size")) || 40;
+  layout.cell = parseFloat(cs.getPropertyValue("--cell-size")) || 40;
+  layout.gap = parseFloat(cs.getPropertyValue("--gap")) || 3;
+  if (el.board) layout.rect = el.board.getBoundingClientRect();
+}
+
+function cellSize() {
+  return layout.cell;
 }
 
 function gapSize() {
-  const cs = getComputedStyle(document.documentElement);
-  return parseFloat(cs.getPropertyValue("--gap")) || 3;
+  return layout.gap;
 }
 
 function format(n) {
@@ -105,18 +112,18 @@ function buildBoard() {
   state.cells = [];
   for (let r = 0; r < BOARD; r++) {
     for (let c = 0; c < BOARD; c++) {
-      const cell = document.createElement("div");
-      cell.className = "cell";
-      cell.dataset.r = String(r);
-      cell.dataset.c = String(c);
+      const node = document.createElement("div");
+      node.className = "cell";
+      node.dataset.r = String(r);
+      node.dataset.c = String(c);
       const tile = document.createElement("div");
       tile.className = "tile";
       tile.hidden = true;
       const ghost = document.createElement("div");
       ghost.className = "ghost";
-      cell.append(tile, ghost);
-      el.board.appendChild(cell);
-      state.cells.push(cell);
+      node.append(tile, ghost);
+      el.board.appendChild(node);
+      state.cells.push({ node, tile, ghost, color: null, paint: "", preview: "" });
     }
   }
 }
@@ -125,37 +132,68 @@ function cellAt(r, c) {
   return state.cells[r * BOARD + c];
 }
 
-function paintBoard(clearing = []) {
+function paintTiles(clearing = []) {
   const clearSet = new Set(clearing.map((x) => x.r + "," + x.c));
-  for (let r = 0; r < BOARD; r++) {
-    for (let c = 0; c < BOARD; c++) {
-      const cell = cellAt(r, c);
-      const tile = cell.querySelector(".tile");
-      const color = state.board[r][c];
-      cell.classList.remove("is-preview", "is-preview-clear", "is-invalid");
-      const ghost = cell.querySelector(".ghost");
-      ghost.className = "ghost";
-      ghost.style.background = "";
-      if (clearSet.has(r + "," + c)) {
-        tile.hidden = false;
-        tile.className = "tile tile-" + (tile.dataset.color || color || "terracotta") + " is-clearing";
-        continue;
-      }
-      if (color) {
-        tile.hidden = false;
-        tile.dataset.color = color;
-        tile.className = "tile tile-" + color;
-      } else {
-        tile.hidden = true;
-        tile.className = "tile";
-        delete tile.dataset.color;
-      }
+  for (let i = 0; i < state.cells.length; i++) {
+    const r = (i / BOARD) | 0;
+    const c = i % BOARD;
+    const rec = state.cells[i];
+    const color = state.board[r][c] || null;
+    const isClear = clearSet.has(r + "," + c);
+    const paint = isClear ? "clear:" + (color || rec.color || "") : color || "";
+    if (rec.paint === paint) continue;
+    rec.paint = paint;
+    rec.color = color;
+    if (isClear) {
+      rec.tile.hidden = false;
+      rec.tile.className = "tile tile-" + (color || rec.tile.dataset.color || "terracotta") + " is-clearing";
+    } else if (color) {
+      rec.tile.hidden = false;
+      rec.tile.dataset.color = color;
+      rec.tile.className = "tile tile-" + color;
+    } else {
+      rec.tile.hidden = true;
+      rec.tile.className = "tile";
+      delete rec.tile.dataset.color;
     }
   }
-  if (state.preview) paintPreview(state.preview);
 }
 
-function paintPreview(preview) {
+const previewTouched = [];
+
+function clearPreview() {
+  for (const rec of previewTouched) {
+    rec.node.classList.remove("is-preview", "is-preview-clear", "is-invalid");
+    rec.ghost.className = "ghost";
+    rec.preview = "";
+  }
+  previewTouched.length = 0;
+}
+
+function previewsEqual(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.r === b.r &&
+    a.c === b.c &&
+    a.valid === b.valid &&
+    a.color === b.color &&
+    (a.rows || []).join() === (b.rows || []).join() &&
+    (a.cols || []).join() === (b.cols || []).join()
+  );
+}
+
+function markPreview(rec, className, ghostColor) {
+  rec.node.className = "cell " + className;
+  rec.ghost.className = ghostColor ? "ghost " + ghostColor : "ghost";
+  rec.preview = className + (ghostColor || "");
+  previewTouched.push(rec);
+}
+
+function setPreview(preview) {
+  if (previewsEqual(preview, state.preview)) return;
+  clearPreview();
+  state.preview = preview || null;
   if (!preview) return;
   const { cells, r, c, color, valid, rows, cols } = preview;
   const clearR = new Set(rows || []);
@@ -165,25 +203,41 @@ function paintPreview(preview) {
       const rr = r + dr;
       const cc = c + dc;
       if (rr < 0 || cc < 0 || rr >= BOARD || cc >= BOARD) continue;
-      const cell = cellAt(rr, cc);
-      cell.classList.add("is-preview", "is-invalid");
-      const g = cell.querySelector(".ghost");
-      g.classList.add(color);
+      markPreview(cellAt(rr, cc), "is-preview is-invalid", color);
     }
     return;
   }
+  const marked = new Set();
   for (const [dr, dc] of cells) {
-    const cell = cellAt(r + dr, c + dc);
-    cell.classList.add("is-preview");
-    if (clearR.has(r + dr) || clearC.has(c + dc)) cell.classList.add("is-preview-clear");
-    cell.querySelector(".ghost").classList.add(color);
+    const rec = cellAt(r + dr, c + dc);
+    const extra = clearR.has(r + dr) || clearC.has(c + dc) ? " is-preview-clear" : "";
+    markPreview(rec, "is-preview" + extra, color);
+    marked.add((r + dr) + "," + (c + dc));
   }
   for (const rr of clearR) {
-    for (let cc = 0; cc < BOARD; cc++) cellAt(rr, cc).classList.add("is-preview-clear");
+    for (let cc = 0; cc < BOARD; cc++) {
+      const k = rr + "," + cc;
+      if (marked.has(k)) continue;
+      markPreview(cellAt(rr, cc), "is-preview-clear", "");
+      marked.add(k);
+    }
   }
   for (const cc of clearC) {
-    for (let rr = 0; rr < BOARD; rr++) cellAt(rr, cc).classList.add("is-preview-clear");
+    for (let rr = 0; rr < BOARD; rr++) {
+      const k = rr + "," + cc;
+      if (marked.has(k)) continue;
+      markPreview(cellAt(rr, cc), "is-preview-clear", "");
+      marked.add(k);
+    }
   }
+}
+
+function paintBoard(clearing = []) {
+  const keep = state.preview;
+  clearPreview();
+  state.preview = null;
+  paintTiles(clearing);
+  if (keep && !clearing.length) setPreview(keep);
 }
 
 function trayCellPx() {
@@ -251,8 +305,10 @@ function startGame() {
   state.over = false;
   state.lastPlaceAt = 0;
   state.dragging = -1;
+  for (const rec of state.cells) rec.paint = "";
   dealNewTray();
   showScreen("play");
+  refreshLayout();
   paintBoard();
   paintTray();
   refreshScores();
@@ -446,25 +502,17 @@ function escapeHtml(s) {
 
 /* ---------- Pointer / drag ---------- */
 
-function boardRect() {
-  return el.board.getBoundingClientRect();
-}
-
 function pointToCell(x, y, piece, isTouch) {
-  const rect = boardRect();
-  const size = cellSize();
-  const gap = gapSize();
-  const pad = 8;
-  // Touch: the piece is drawn above the finger, so the drop point is above Y.
+  const rect = layout.rect || el.board.getBoundingClientRect();
+  const size = layout.cell;
+  const gap = layout.gap;
+  const pad = layout.pad;
   const lift = isTouch ? Math.round(size * 1.6) : 0;
   const px = x - rect.left - pad;
   const py = y - lift - rect.top - pad;
   const step = size + gap;
   const { h, w } = bounds(piece.cells);
-  // Anchor the cursor on the center of the piece
-  const cx = Math.round(px / step - w / 2);
-  const cy = Math.round(py / step - h / 2);
-  return { r: cy, c: cx };
+  return { r: Math.round(py / step - h / 2), c: Math.round(px / step - w / 2) };
 }
 
 function previewAt(index, r, c) {
@@ -493,28 +541,54 @@ function makeFloater(piece) {
   removeFloater();
   const wrap = document.createElement("div");
   wrap.className = "floater";
+  const size = layout.cell;
+  const gap = layout.gap;
   const grid = document.createElement("div");
-  renderPieceGrid(grid, piece, cellSize());
-  grid.style.gap = gapSize() + "px";
-  // rewrite cell sizes to board size
+  renderPieceGrid(grid, piece, size);
   const { h, w } = bounds(piece.cells);
-  grid.style.gridTemplateColumns = `repeat(${w}, ${cellSize()}px)`;
-  grid.style.gridTemplateRows = `repeat(${h}, ${cellSize()}px)`;
+  grid.style.gap = gap + "px";
+  grid.style.gridTemplateColumns = `repeat(${w}, ${size}px)`;
+  grid.style.gridTemplateRows = `repeat(${h}, ${size}px)`;
   wrap.appendChild(grid);
   document.body.appendChild(wrap);
   state.floater = wrap;
   return wrap;
 }
 
-function moveFloater(x, y, piece, isTouch) {
+const drag = {
+  raf: 0,
+  x: 0,
+  y: 0,
+  index: -1,
+  piece: null,
+  isTouch: false,
+  width: 0,
+  height: 0,
+  lift: 0,
+  slot: null,
+};
+
+function moveFloaterNow(x, y) {
   if (!state.floater) return;
-  const { h, w } = bounds(piece.cells);
-  const size = cellSize();
-  const gap = gapSize();
-  const lift = isTouch ? Math.round(size * 1.6) : 0;
-  const width = w * size + (w - 1) * gap;
-  const height = h * size + (h - 1) * gap;
-  state.floater.style.transform = `translate(${x - width / 2}px, ${y - lift - height / 2}px)`;
+  const tx = x - drag.width / 2;
+  const ty = y - drag.lift - drag.height / 2;
+  state.floater.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+}
+
+function flushDrag() {
+  drag.raf = 0;
+  if (!drag.piece) return;
+  const { x, y, piece, index, isTouch } = drag;
+  moveFloaterNow(x, y);
+  const rect = layout.rect;
+  if (!rect) return;
+  const over =
+    x >= rect.left &&
+    x <= rect.right &&
+    y >= rect.top &&
+    y <= rect.bottom + (isTouch ? layout.cell * 2 : 0);
+  const pos = pointToCell(x, y, piece, isTouch);
+  setPreview(over ? previewAt(index, pos.r, pos.c) : null);
 }
 
 function onTrayPointerDown(ev) {
@@ -526,43 +600,63 @@ function onTrayPointerDown(ev) {
   if (ev.button != null && ev.button !== 0) return;
   ev.preventDefault();
   slot.setPointerCapture(ev.pointerId);
+  refreshLayout();
   const isTouch = ev.pointerType === "touch";
+  const { h, w } = bounds(piece.cells);
+  const size = layout.cell;
+  const gap = layout.gap;
   state.selected = index;
   state.dragging = index;
+  drag.index = index;
+  drag.piece = piece;
+  drag.isTouch = isTouch;
+  drag.slot = slot;
+  drag.width = w * size + (w - 1) * gap;
+  drag.height = h * size + (h - 1) * gap;
+  drag.lift = isTouch ? Math.round(size * 1.6) : 0;
+  drag.x = ev.clientX;
+  drag.y = ev.clientY;
   makeFloater(piece);
-  moveFloater(ev.clientX, ev.clientY, piece, isTouch);
-  paintTray();
+  moveFloaterNow(ev.clientX, ev.clientY);
+  slot.classList.add("is-dragging");
+  if (state.selected !== index) {
+    state.selected = index;
+  }
+  const selected = el.tray.querySelector(".is-selected");
+  if (selected) selected.classList.remove("is-selected");
+  slot.classList.add("is-selected");
 
   const move = (e) => {
-    moveFloater(e.clientX, e.clientY, piece, e.pointerType === "touch");
-    const pos = pointToCell(e.clientX, e.clientY, piece, e.pointerType === "touch");
-    const rect = boardRect();
-    const over =
-      e.clientX >= rect.left &&
-      e.clientX <= rect.right &&
-      e.clientY >= rect.top &&
-      e.clientY <= rect.bottom + (e.pointerType === "touch" ? cellSize() * 2 : 0);
-    state.preview = over ? previewAt(index, pos.r, pos.c) : null;
-    paintBoard();
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    drag.isTouch = e.pointerType === "touch";
+    if (!drag.raf) drag.raf = requestAnimationFrame(flushDrag);
   };
   const up = (e) => {
     slot.releasePointerCapture(e.pointerId);
     slot.removeEventListener("pointermove", move);
     slot.removeEventListener("pointerup", up);
     slot.removeEventListener("pointercancel", up);
-    const pos = pointToCell(e.clientX, e.clientY, piece, e.pointerType === "touch");
+    if (drag.raf) {
+      cancelAnimationFrame(drag.raf);
+      drag.raf = 0;
+    }
+    const isTouchUp = e.pointerType === "touch";
+    const pos = pointToCell(e.clientX, e.clientY, piece, isTouchUp);
     const preview = previewAt(index, pos.r, pos.c);
+    slot.classList.remove("is-dragging");
     removeFloater();
+    drag.piece = null;
     state.dragging = -1;
     if (preview && preview.valid) {
       placePiece(index, pos.r, pos.c);
     } else {
+      clearPreview();
       state.preview = null;
-      paintBoard();
       paintTray();
     }
   };
-  slot.addEventListener("pointermove", move);
+  slot.addEventListener("pointermove", move, { passive: true });
   slot.addEventListener("pointerup", up);
   slot.addEventListener("pointercancel", up);
 }
@@ -600,9 +694,14 @@ el.board.addEventListener("click", (ev) => {
   }
 });
 
-el.board.addEventListener("pointermove", (ev) => {
-  if (state.over || state.selected < 0 || state.dragging >= 0) return;
-  const cell = ev.target.closest(".cell");
+let hoverRaf = 0;
+let hoverEv = null;
+function flushHover() {
+  hoverRaf = 0;
+  const ev = hoverEv;
+  hoverEv = null;
+  if (!ev || state.over || state.selected < 0 || state.dragging >= 0) return;
+  const cell = ev.target && ev.target.closest ? ev.target.closest(".cell") : null;
   if (!cell) return;
   const piece = state.tray[state.selected];
   if (!piece) return;
@@ -612,12 +711,20 @@ el.board.addEventListener("pointermove", (ev) => {
     const r = tr - dr;
     const c = tc - dc;
     if (canPlace(state.board, piece.cells, r, c)) {
-      state.preview = previewAt(state.selected, r, c);
-      paintBoard();
+      setPreview(previewAt(state.selected, r, c));
       return;
     }
   }
-});
+}
+el.board.addEventListener(
+  "pointermove",
+  (ev) => {
+    if (state.over || state.selected < 0 || state.dragging >= 0) return;
+    hoverEv = ev;
+    if (!hoverRaf) hoverRaf = requestAnimationFrame(flushHover);
+  },
+  { passive: true }
+);
 
 /* ---------- Keyboard ---------- */
 
@@ -653,8 +760,7 @@ window.addEventListener("keydown", (ev) => {
     const cur = state.preview || { r: 0, c: 0 };
     const r = cur.r + d[0];
     const c = cur.c + d[1];
-    state.preview = previewAt(state.selected, r, c);
-    paintBoard();
+    setPreview(previewAt(state.selected, r, c));
   }
 });
 
@@ -698,9 +804,11 @@ el.btnExplainClose.addEventListener("click", () => {
 brain.setVibrationOff(typeof navigator.vibrate !== "function");
 
 buildBoard();
+refreshLayout();
 refreshScores();
 updateMuteIcon();
 showScreen("menu");
+window.addEventListener("resize", refreshLayout, { passive: true });
 
 /* ---------- Test hook ---------- */
 

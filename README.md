@@ -22,7 +22,9 @@ Open **What happened?** after a run to see which of those rules actually fired. 
 
 ## Play
 
-Open `index.html` from any static server, or play the hosted copy linked in the repository.
+**[Play Plonk](https://lamkln.github.io/plonk/)** in the browser.
+
+Or open `index.html` from any static server:
 
 ```bash
 python3 -m http.server 4173

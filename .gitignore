@@ -1,0 +1,10 @@
+.DS_Store
+__pycache__/
+.vercel
+.python-libs
+test_play.py
+test-play.mjs
+screenshot-explain.png
+screenshot-menu.png
+screenshot-play.png
+screenshot-revive.png
